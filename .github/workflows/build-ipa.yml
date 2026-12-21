@@ -1,0 +1,784 @@
+name: Build IPA
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - name: Project
+        run: |
+          mkdir -p Sources
+          cat > project.yml <<'END_OF_FILE'
+          name: Fishing
+          targets:
+            Fishing:
+              type: application
+              platform: iOS
+              deploymentTarget: "17.0"
+              sources: [Sources]
+              scheme: {}
+              settings:
+                base:
+                  PRODUCT_BUNDLE_IDENTIFIER: com.example.fishing
+                  SWIFT_VERSION: "5.0"
+                  TARGETED_DEVICE_FAMILY: "1"
+              info:
+                path: Info.plist
+                properties:
+                  CFBundleDisplayName: Рыбалка
+                  UILaunchScreen: {}
+                  UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+          END_OF_FILE
+      - name: FishingApp.swift
+        run: |
+          cat > Sources/FishingApp.swift <<'END_OF_FILE'
+          import SwiftUI
+          import SceneKit
+          
+          @main
+          struct FishingApp: App {
+              var body: some Scene {
+                  WindowGroup { ContentView() }
+              }
+          }
+          
+          struct LakeView: UIViewRepresentable {
+              let lake: LakeScene
+          
+              func makeUIView(context: Context) -> SCNView {
+                  let view = SCNView()
+                  view.scene = lake.scene
+                  view.pointOfView = lake.camera
+                  view.preferredFramesPerSecond = 60
+                  view.antialiasingMode = .multisampling2X
+                  view.rendersContinuously = true
+                  view.isPlaying = true
+                  return view
+              }
+              func updateUIView(_ view: SCNView, context: Context) {}
+          }
+          
+          private let deep = Color(red: 0.05, green: 0.2, blue: 0.24)
+          private let amber = Color(red: 1, green: 0.72, blue: 0.25)
+          
+          enum Panel: String, Identifiable {
+              case shop, book
+              var id: String { rawValue }
+          }
+          
+          struct ContentView: View {
+              @State private var game = Game()
+              @State private var panel: Panel?
+              @GestureState private var pressing = false
+              @Environment(\.scenePhase) private var scenePhase
+              private let clock = Timer.publish(every: 1.0 / 60, on: .main, in: .common).autoconnect()
+          
+              var body: some View {
+                  ZStack {
+                      LakeView(lake: game.lake).ignoresSafeArea()
+                      VStack(spacing: 10) {
+                          HStack {
+                              Text("\(game.save.money) ₽").font(.title2.bold()).monospacedDigit()
+                                  .padding(.horizontal, 14).padding(.vertical, 8)
+                                  .background(deep.opacity(0.85), in: Capsule())
+                              Spacer()
+                              menuButton("cart.fill", .shop)
+                              menuButton("book.fill", .book)
+                          }
+                          Text(game.message).font(.headline).multilineTextAlignment(.center)
+                              .padding(10)
+                              .background(deep.opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
+                          Spacer()
+                          if game.phase == .result, let item = game.lastCatch { resultCard(item) }
+                          if game.phase == .charging { bar("Сила заброса", game.power, amber) }
+                          if game.phase == .fighting {
+                              bar("Натяжение лески", game.tension, game.tension > 0.7 ? .red : .green)
+                              bar("Рыба у берега", game.progress, .cyan)
+                          }
+                          actionButton
+                      }
+                      .padding()
+                      .foregroundStyle(.white)
+                      .fontDesign(.rounded)
+                  }
+                  .onReceive(clock) { _ in
+                      if panel == nil && scenePhase == .active { game.tick(1.0 / 60) }
+                  }
+                  .onChange(of: pressing) { _, down in
+                      if down { game.press() } else { game.release() }
+                  }
+                  .sheet(item: $panel) { item in
+                      switch item {
+                      case .shop: ShopView(game: game)
+                      case .book: BookView(game: game)
+                      }
+                  }
+              }
+          
+              private var buttonTitle: String {
+                  switch game.phase {
+                  case .idle: "Забросить"
+                  case .charging: "Отпусти!"
+                  case .casting: "Летит…"
+                  case .waiting: "Смотать"
+                  case .bite: "Подсечь!"
+                  case .fighting: "Тянуть (держи)"
+                  case .result: "Отличный улов"
+                  }
+              }
+          
+              private var actionButton: some View {
+                  Text(buttonTitle)
+                      .font(.title2.bold())
+                      .foregroundStyle(deep)
+                      .frame(maxWidth: .infinity, minHeight: 76)
+                      .background(game.phase == .bite ? Color.red : amber, in: Capsule())
+                      .scaleEffect(pressing ? 0.95 : 1)
+                      .contentShape(Capsule())
+                      .gesture(DragGesture(minimumDistance: 0).updating($pressing) { _, state, _ in state = true })
+              }
+          
+              private func menuButton(_ icon: String, _ target: Panel) -> some View {
+                  Button { panel = target } label: {
+                      Image(systemName: icon).font(.title3).frame(width: 46, height: 46)
+                          .background(deep.opacity(0.85), in: Circle())
+                  }
+                  .disabled(game.phase != .idle)
+                  .opacity(game.phase == .idle ? 1 : 0.4)
+              }
+          
+              private func bar(_ title: String, _ value: Double, _ color: Color) -> some View {
+                  VStack(alignment: .leading, spacing: 4) {
+                      Text(title).font(.caption.bold())
+                      ProgressView(value: min(max(value, 0), 1)).tint(color).scaleEffect(y: 2.5)
+                  }
+                  .padding(10)
+                  .background(deep.opacity(0.8), in: RoundedRectangle(cornerRadius: 12))
+              }
+          
+              private func resultCard(_ item: Catch) -> some View {
+                  VStack(spacing: 6) {
+                      Text(item.fish.name).font(.title.bold())
+                      Text(item.fish.rarity.title).foregroundStyle(Color(uiColor: item.fish.rarity.color)).bold()
+                      Text("\(String(format: "%.2f", item.kg)) кг, +\(item.price) ₽")
+                      Button("Продолжить") { game.dismiss() }
+                          .buttonStyle(.borderedProminent).tint(.teal)
+                  }
+                  .padding()
+                  .frame(maxWidth: .infinity)
+                  .background(deep.opacity(0.92), in: RoundedRectangle(cornerRadius: 20))
+              }
+          }
+          
+          struct ShopView: View {
+              let game: Game
+          
+              var body: some View {
+                  NavigationStack {
+                      List(Upgrade.allCases, id: \.self) { upgrade in
+                          HStack {
+                              VStack(alignment: .leading) {
+                                  Text("\(upgrade.title), уровень \(game.save[keyPath: upgrade.key])").bold()
+                                  Text(upgrade.info).font(.caption).foregroundStyle(.secondary)
+                              }
+                              Spacer()
+                              if let price = game.price(upgrade) {
+                                  Button("\(price) ₽") { game.buy(upgrade) }
+                                      .buttonStyle(.borderedProminent)
+                                      .disabled(game.save.money < price)
+                              } else {
+                                  Text("Максимум").foregroundStyle(.secondary)
+                              }
+                          }
+                      }
+                      .navigationTitle("Магазин: \(game.save.money) ₽")
+                      .navigationBarTitleDisplayMode(.inline)
+                  }
+                  .presentationDetents([.medium])
+              }
+          }
+          
+          struct BookView: View {
+              let game: Game
+          
+              var body: some View {
+                  NavigationStack {
+                      List(Fish.all, id: \.name) { fish in
+                          let count = game.save.caught[fish.name] ?? 0
+                          HStack {
+                              Image(systemName: "fish.fill").foregroundStyle(Color(uiColor: fish.rarity.color))
+                              VStack(alignment: .leading) {
+                                  Text(count > 0 ? fish.name : "???").bold()
+                                  Text(fish.rarity.title).font(.caption).foregroundStyle(.secondary)
+                              }
+                              Spacer()
+                              if count > 0 {
+                                  Text("\(count) шт., рекорд \(String(format: "%.2f", game.save.best[fish.name] ?? 0)) кг")
+                                      .font(.caption)
+                              }
+                          }
+                      }
+                      .navigationTitle("Открыто \(game.save.caught.count) из \(Fish.all.count)")
+                      .navigationBarTitleDisplayMode(.inline)
+                  }
+              }
+          }
+          END_OF_FILE
+      - name: GameModel.swift
+        run: |
+          cat > Sources/GameModel.swift <<'END_OF_FILE'
+          import SwiftUI
+          import UIKit
+          
+          enum Rarity: Int, CaseIterable {
+              case common, uncommon, rare, epic, legendary
+              var title: String { ["Обычная", "Необычная", "Редкая", "Эпическая", "Легендарная"][rawValue] }
+              var color: UIColor { [UIColor.systemGray, .systemGreen, .systemBlue, .systemPurple, .systemOrange][rawValue] }
+              var chance: Double { [100, 45, 18, 6, 1.5][rawValue] }
+          }
+          
+          struct Fish {
+              let name: String
+              let rarity: Rarity
+              let price: Int
+              let kg: Double
+              let power: Double
+          
+              static let all: [Fish] = [
+                  .init(name: "Уклейка", rarity: .common, price: 5, kg: 0.08, power: 0.10),
+                  .init(name: "Ёрш", rarity: .common, price: 7, kg: 0.1, power: 0.15),
+                  .init(name: "Плотва", rarity: .common, price: 10, kg: 0.3, power: 0.20),
+                  .init(name: "Окунь", rarity: .common, price: 14, kg: 0.4, power: 0.30),
+                  .init(name: "Карась", rarity: .common, price: 15, kg: 0.5, power: 0.25),
+                  .init(name: "Краснопёрка", rarity: .uncommon, price: 22, kg: 0.4, power: 0.30),
+                  .init(name: "Лещ", rarity: .uncommon, price: 35, kg: 1.5, power: 0.40),
+                  .init(name: "Линь", rarity: .uncommon, price: 40, kg: 1.0, power: 0.45),
+                  .init(name: "Голавль", rarity: .uncommon, price: 45, kg: 1.2, power: 0.50),
+                  .init(name: "Судак", rarity: .rare, price: 80, kg: 2.5, power: 0.60),
+                  .init(name: "Щука", rarity: .rare, price: 95, kg: 3.5, power: 0.70),
+                  .init(name: "Карп", rarity: .rare, price: 100, kg: 4.0, power: 0.70),
+                  .init(name: "Форель", rarity: .epic, price: 180, kg: 2.0, power: 0.75),
+                  .init(name: "Сом", rarity: .epic, price: 260, kg: 15, power: 0.90),
+                  .init(name: "Золотой осётр", rarity: .legendary, price: 800, kg: 20, power: 1.0)
+              ]
+          }
+          
+          struct SaveData: Codable {
+              var money = 0, rod = 1, reel = 1, bait = 1
+              var caught: [String: Int] = [:]
+              var best: [String: Double] = [:]
+          
+              static func load() -> SaveData {
+                  guard let data = UserDefaults.standard.data(forKey: "save"),
+                        let value = try? JSONDecoder().decode(SaveData.self, from: data) else { return SaveData() }
+                  return value
+              }
+              func store() {
+                  if let data = try? JSONEncoder().encode(self) { UserDefaults.standard.set(data, forKey: "save") }
+              }
+          }
+          
+          enum Upgrade: CaseIterable {
+              case rod, reel, bait
+              var title: String {
+                  switch self { case .rod: "Удилище"; case .reel: "Катушка"; case .bait: "Наживка" }
+              }
+              var info: String {
+                  switch self {
+                  case .rod: "Леска натягивается медленнее"
+                  case .reel: "Рыба подтягивается быстрее"
+                  case .bait: "Быстрее клёв, чаще редкая рыба"
+                  }
+              }
+              var key: WritableKeyPath<SaveData, Int> {
+                  switch self { case .rod: \.rod; case .reel: \.reel; case .bait: \.bait }
+              }
+          }
+          
+          struct Catch {
+              let fish: Fish
+              let kg: Double
+              let price: Int
+          }
+          
+          @MainActor @Observable
+          final class Game {
+              enum Phase { case idle, charging, casting, waiting, bite, fighting, result }
+          
+              var phase = Phase.idle
+              var message = "Удерживай кнопку и отпусти, чтобы забросить"
+              var power = 0.0
+              var tension = 0.0
+              var progress = 0.0
+              var rushing = false
+              var save = SaveData.load()
+              var lastCatch: Catch?
+              let lake = LakeScene()
+          
+              private var time = 0.0
+              private var timer = 0.0
+              private var nibble = 0.0
+              private var nextNibble = 0.0
+              private var slack = 0.0
+              private var rushTimer = 0.0
+              private var distance = 0.0
+              private var holding = false
+              private var fish = Fish.all[0]
+          
+              func press() {
+                  switch phase {
+                  case .idle:
+                      phase = .charging; timer = 0; power = 0
+                      message = "Отпусти, чтобы забросить"
+                  case .waiting:
+                      reset(nibble > 0 ? "Рано! Рыба только пробовала наживку" : "Снасть смотана")
+                  case .bite:
+                      phase = .fighting
+                      holding = true; rushing = false; rushTimer = 0.8
+                      tension = 0.3; progress = 0.2; slack = 0
+                  case .fighting:
+                      holding = true
+                  default: break
+                  }
+              }
+          
+              func release() {
+                  holding = false
+                  guard phase == .charging else { return }
+                  distance = 4 + power * 9
+                  lake.cast(to: SIMD3(Float.random(in: -1...1), 0, Float(1 - distance)))
+                  phase = .casting; timer = 0
+                  message = "Заброс!"
+              }
+          
+              func dismiss() { reset("Удерживай кнопку и отпусти, чтобы забросить") }
+          
+              func price(_ upgrade: Upgrade) -> Int? {
+                  let level = save[keyPath: upgrade.key]
+                  return level < 5 ? [60, 180, 450, 1100][level - 1] : nil
+              }
+          
+              func buy(_ upgrade: Upgrade) {
+                  guard let cost = price(upgrade), save.money >= cost else { return }
+                  save.money -= cost
+                  save[keyPath: upgrade.key] += 1
+                  save.store()
+              }
+          
+              func tick(_ dt: Double) {
+                  time += dt
+                  var bobber = LakeScene.Bobber.hanging
+                  var bend = 0.05
+                  var swing = 0.0
+          
+                  switch phase {
+                  case .idle, .result: break
+                  case .charging:
+                      timer += dt
+                      power = (1 - cos(timer * 2.5)) / 2
+                      swing = power * 0.9
+                  case .casting:
+                      timer += dt
+                      let t = min(timer / 0.9, 1)
+                      bobber = .flying(Float(t))
+                      swing = t < 0.25 ? 0.9 - t * 4 : min(0, -0.1 + (t - 0.25) * 0.3)
+                      if t >= 1 {
+                          phase = .waiting
+                          timer = Double.random(in: 4...10) / (1 + 0.15 * Double(save.bait - 1))
+                          nextNibble = Double.random(in: 1.5...3)
+                          nibble = 0
+                          lake.ripple()
+                          message = "Жди поклёвку. Не дёргай раньше времени"
+                      }
+                  case .waiting:
+                      timer -= dt; nibble -= dt; nextNibble -= dt
+                      if nextNibble <= 0 && timer > 1 {
+                          nibble = 0.25
+                          nextNibble = Double.random(in: 1.2...3)
+                          lake.ripple()
+                      }
+                      bobber = .floating(nibble > 0 ? 0.07 : 0)
+                      if timer <= 0 {
+                          phase = .bite; timer = 1.2; fish = roll()
+                          message = "Клюёт! Подсекай!"
+                          lake.ripple()
+                          UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                      }
+                  case .bite:
+                      timer -= dt
+                      bobber = .floating(0.25)
+                      bend = 0.12
+                      if timer <= 0 { reset("Сорвалась: не успел подсечь") }
+                  case .fighting:
+                      fight(dt)
+                      if phase == .fighting {
+                          bobber = .fighting(Float(progress), rushing)
+                          bend = 0.08 + tension * 0.3
+                          swing = holding ? 0.15 : 0
+                      }
+                  }
+                  lake.update(time: Float(time), bobber: bobber, bend: Float(bend), swing: Float(swing))
+              }
+          
+              private func fight(_ dt: Double) {
+                  rushTimer -= dt
+                  if rushTimer <= 0 {
+                      rushing.toggle()
+                      rushTimer = rushing ? Double.random(in: 0.7...1.6) : Double.random(in: 1.2...2.5)
+                      if rushing {
+                          lake.ripple()
+                          UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                      }
+                  }
+                  if holding {
+                      tension += (rushing ? 0.3 + fish.power * 0.55 : 0.14) * dt / (1 + 0.2 * Double(save.rod - 1))
+                      progress += (1 + 0.2 * Double(save.reel - 1)) * (rushing ? 0.03 : 0.16) * dt
+                  } else {
+                      tension -= 0.55 * dt
+                      progress -= (rushing ? fish.power * 0.07 : 0.015) * dt
+                  }
+                  tension = max(0, tension)
+                  progress = max(0, progress)
+                  slack = tension < 0.03 ? slack + dt : 0
+                  message = rushing ? "Рыба рвётся! Отпусти" : "Тяни!"
+          
+                  if tension >= 1 { reset("Леска лопнула!") }
+                  else if slack > 2.5 { reset("Рыба сошла: леска провисла") }
+                  else if progress >= 1 { land() }
+              }
+          
+              private func roll() -> Fish {
+                  let luck = 1 + 0.2 * Double(save.bait - 1) + 0.4 * (distance - 4) / 9
+                  let weights = Rarity.allCases.map { $0.chance * pow(luck, Double($0.rawValue)) }
+                  var pick = Double.random(in: 0..<weights.reduce(0, +))
+                  var rarity = Rarity.common
+                  for (r, w) in zip(Rarity.allCases, weights) {
+                      if pick < w { rarity = r; break }
+                      pick -= w
+                  }
+                  return Fish.all.filter { $0.rarity == rarity }.randomElement()!
+              }
+          
+              private func land() {
+                  let factor = Double.random(in: 0.6...1.5)
+                  let kg = fish.kg * factor
+                  let value = max(1, Int(Double(fish.price) * factor))
+                  save.money += value
+                  save.caught[fish.name, default: 0] += 1
+                  save.best[fish.name] = max(save.best[fish.name] ?? 0, kg)
+                  save.store()
+                  lastCatch = Catch(fish: fish, kg: kg, price: value)
+                  phase = .result; holding = false
+                  message = "Поймал!"
+                  lake.showFish(color: fish.rarity.color, size: Float(min(1.4, 0.6 + fish.kg * 0.08)))
+                  UINotificationFeedbackGenerator().notificationOccurred(.success)
+              }
+          
+              private func reset(_ text: String) {
+                  phase = .idle; holding = false; tension = 0; message = text
+                  lake.hideFish()
+              }
+          }
+          END_OF_FILE
+      - name: LakeScene.swift
+        run: |
+          cat > Sources/LakeScene.swift <<'END_OF_FILE'
+          import SceneKit
+          import UIKit
+          
+          @MainActor
+          final class LakeScene {
+              enum Bobber { case hanging, flying(Float), floating(Float), fighting(Float, Bool) }
+          
+              let scene = SCNScene()
+              let camera = SCNNode()
+              private let rod = SCNNode(), tip = SCNNode(), bobber = SCNNode(), fish = SCNNode()
+              private var joints: [SCNNode] = []
+              private var line: [SCNNode] = []
+              private var fishMaterial = SCNMaterial()
+              private var target = SIMD3<Float>(0, 0, -5)
+              private var castFrom = SIMD3<Float>(0, 2, 2)
+          
+              init() {
+                  environment()
+                  vegetation()
+                  tackle()
+                  buildFish()
+              }
+          
+              private func material(_ color: UIColor) -> SCNMaterial {
+                  let m = SCNMaterial()
+                  m.lightingModel = .lambert
+                  m.diffuse.contents = color
+                  return m
+              }
+          
+              private func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> UIColor {
+                  UIColor(red: r, green: g, blue: b, alpha: 1)
+              }
+          
+              @discardableResult
+              private func add(_ geometry: SCNGeometry, _ x: Float, _ y: Float, _ z: Float, to parent: SCNNode? = nil) -> SCNNode {
+                  let node = SCNNode(geometry: geometry)
+                  node.position = SCNVector3(x, y, z)
+                  (parent ?? scene.rootNode).addChildNode(node)
+                  return node
+              }
+          
+              private func environment() {
+                  let sky = rgb(0.66, 0.83, 0.93)
+                  scene.background.contents = sky
+                  scene.fogColor = sky
+                  scene.fogStartDistance = 22
+                  scene.fogEndDistance = 55
+          
+                  camera.camera = SCNCamera()
+                  camera.camera?.fieldOfView = 70
+                  camera.camera?.zFar = 80
+                  camera.position = SCNVector3(0, 3.5, 6)
+                  camera.look(at: SCNVector3(0, 0, -6))
+                  scene.rootNode.addChildNode(camera)
+          
+                  let ambient = SCNNode()
+                  ambient.light = SCNLight()
+                  ambient.light?.type = .ambient
+                  ambient.light?.intensity = 500
+                  scene.rootNode.addChildNode(ambient)
+                  let sun = SCNNode()
+                  sun.light = SCNLight()
+                  sun.light?.type = .directional
+                  sun.light?.intensity = 750
+                  sun.light?.color = rgb(1, 0.93, 0.8)
+                  sun.eulerAngles = SCNVector3(-0.9, 0.5, 0)
+                  scene.rootNode.addChildNode(sun)
+          
+                  let ground = SCNBox(width: 100, height: 0.1, length: 100, chamferRadius: 0)
+                  ground.materials = [material(rgb(0.34, 0.55, 0.24))]
+                  add(ground, 0, -0.16, -10)
+          
+                  let sand = SCNCylinder(radius: 10.5, height: 0.1)
+                  sand.radialSegmentCount = 72
+                  sand.materials = [material(rgb(0.82, 0.72, 0.49))]
+                  add(sand, 0, -0.07, -8)
+          
+                  let water = SCNCylinder(radius: 10, height: 0.1)
+                  water.radialSegmentCount = 72
+                  let wm = SCNMaterial()
+                  wm.lightingModel = .blinn
+                  wm.diffuse.contents = rgb(0.12, 0.42, 0.52)
+                  wm.specular.contents = UIColor(white: 0.7, alpha: 1)
+                  wm.shininess = 0.6
+                  wm.shaderModifiers = [.surface: """
+                  float2 p = _surface.position.xz * 4.0;
+                  _surface.normal = normalize(_surface.normal + float3(sin(p.x + p.y + u_time * 1.6), 0.0, cos(p.y * 1.7 - u_time)) * 0.045);
+                  """]
+                  water.materials = [wm]
+                  add(water, 0, -0.05, -8)
+          
+                  let hill = SCNSphere(radius: 8)
+                  hill.segmentCount = 20
+                  hill.materials = [material(rgb(0.25, 0.45, 0.27))]
+                  for x: Float in [-18, -5, 9, 21] {
+                      add(hill, x, -5, -34).scale = SCNVector3(1.3, 1, 1)
+                  }
+              }
+          
+              private func vegetation() {
+                  let forest = SCNNode()
+                  let trunk = SCNCylinder(radius: 0.14, height: 1)
+                  trunk.radialSegmentCount = 6
+                  trunk.materials = [material(rgb(0.38, 0.25, 0.15))]
+                  let crowns = [rgb(0.11, 0.38, 0.22), rgb(0.23, 0.48, 0.2)].map { color -> SCNCone in
+                      let cone = SCNCone(topRadius: 0, bottomRadius: 0.9, height: 1.8)
+                      cone.radialSegmentCount = 8
+                      cone.materials = [material(color)]
+                      return cone
+                  }
+                  for i in 0..<90 {
+                      let a = Float.random(in: 0..<(2 * .pi)), r = Float.random(in: 11.5...17)
+                      let x = r * cos(a), z = -8 + r * sin(a)
+                      if z > -1 && abs(x) < 8 { continue }
+                      let tree = SCNNode()
+                      tree.position = SCNVector3(x, 0, z)
+                      let s = Float.random(in: 0.8...1.4)
+                      tree.scale = SCNVector3(s, s, s)
+                      add(trunk, 0, 0.5, 0, to: tree)
+                      add(crowns[i % 2], 0, 1.7, 0, to: tree)
+                      add(crowns[i % 2], 0, 2.5, 0, to: tree).scale = SCNVector3(0.7, 0.7, 0.7)
+                      forest.addChildNode(tree)
+                  }
+          
+                  let blade = SCNPyramid(width: 0.07, height: 0.3, length: 0.03)
+                  blade.materials = [material(rgb(0.42, 0.66, 0.22))]
+                  for _ in 0..<550 {
+                      let a = Float.random(in: 0..<(2 * .pi)), r = Float.random(in: 10.4...13)
+                      add(blade, r * cos(a), -0.11, -8 + r * sin(a), to: forest).eulerAngles.z = .random(in: -0.3...0.3)
+                  }
+          
+                  let reed = SCNCylinder(radius: 0.02, height: 0.9)
+                  reed.radialSegmentCount = 5
+                  reed.materials = [material(rgb(0.5, 0.55, 0.2))]
+                  for _ in 0..<120 {
+                      let a = Float.random(in: 2.8...6.6), r = Float.random(in: 9.3...10)
+                      add(reed, r * cos(a), 0.35, -8 + r * sin(a), to: forest).eulerAngles.z = .random(in: -0.15...0.15)
+                  }
+          
+                  let rock = SCNSphere(radius: 0.3)
+                  rock.segmentCount = 8
+                  rock.materials = [material(.gray)]
+                  for p in [SIMD2<Float>(-2.2, 2.3), SIMD2(2.6, 2.1), SIMD2(-6, -1), SIMD2(7, -2)] {
+                      add(rock, p.x, 0, p.y, to: forest).scale = SCNVector3(1.3, 0.6, 1)
+                  }
+                  scene.rootNode.addChildNode(forest.flattenedClone())
+              }
+          
+              private func tackle() {
+                  rod.position = SCNVector3(0.5, 1.7, 4)
+                  scene.rootNode.addChildNode(rod)
+                  let length: Float = 0.87
+                  var parent = rod
+                  for radius: CGFloat in [0.035, 0.024, 0.014] {
+                      let joint = SCNNode()
+                      joint.position = SCNVector3(0, 0, parent === rod ? 0 : -length)
+                      parent.addChildNode(joint)
+                      let part = SCNCylinder(radius: radius, height: CGFloat(length))
+                      part.materials = [material(rgb(0.25, 0.12, 0.08))]
+                      add(part, 0, 0, -length / 2, to: joint).eulerAngles.x = -.pi / 2
+                      joints.append(joint)
+                      parent = joint
+                  }
+                  tip.position = SCNVector3(0, 0, -length)
+                  parent.addChildNode(tip)
+          
+                  let grip = SCNCylinder(radius: 0.055, height: 0.5)
+                  grip.materials = [material(rgb(0.72, 0.52, 0.3))]
+                  add(grip, 0, 0, 0, to: rod).eulerAngles.x = -.pi / 2
+                  let reel = SCNTorus(ringRadius: 0.08, pipeRadius: 0.03)
+                  reel.materials = [material(.darkGray)]
+                  add(reel, 0, -0.11, -0.25, to: rod).eulerAngles.z = .pi / 2
+          
+                  let red = SCNSphere(radius: 0.09)
+                  red.materials = [material(.systemRed)]
+                  add(red, 0, 0, 0, to: bobber)
+                  let white = SCNSphere(radius: 0.075)
+                  white.materials = [material(.white)]
+                  add(white, 0, -0.05, 0, to: bobber)
+                  let antenna = SCNCylinder(radius: 0.012, height: 0.18)
+                  antenna.materials = [material(.systemYellow)]
+                  add(antenna, 0, 0.14, 0, to: bobber)
+                  scene.rootNode.addChildNode(bobber)
+          
+                  let thread = SCNCylinder(radius: 0.005, height: 1)
+                  thread.radialSegmentCount = 4
+                  let white2 = SCNMaterial()
+                  white2.lightingModel = .constant
+                  white2.diffuse.contents = UIColor(white: 0.95, alpha: 1)
+                  thread.materials = [white2]
+                  line = (0..<8).map { _ in add(thread, 0, 0, 0) }
+              }
+          
+              private func buildFish() {
+                  let body = SCNSphere(radius: 0.25)
+                  body.materials = [fishMaterial]
+                  add(body, 0, 0, 0, to: fish).scale = SCNVector3(1.6, 0.85, 0.5)
+                  let tail = SCNPyramid(width: 0.35, height: 0.28, length: 0.05)
+                  tail.materials = [fishMaterial]
+                  add(tail, -0.62, 0, 0, to: fish).eulerAngles.z = -.pi / 2
+                  let eye = SCNSphere(radius: 0.035)
+                  eye.materials = [material(.black)]
+                  add(eye, 0.25, 0.05, 0.11, to: fish)
+                  add(eye, 0.25, 0.05, -0.11, to: fish)
+                  fish.isHidden = true
+                  scene.rootNode.addChildNode(fish)
+              }
+          
+              func cast(to point: SIMD3<Float>) {
+                  castFrom = tip.simdWorldPosition
+                  target = point
+              }
+          
+              func ripple() {
+                  let ring = SCNTorus(ringRadius: 0.18, pipeRadius: 0.012)
+                  let m = SCNMaterial()
+                  m.lightingModel = .constant
+                  m.diffuse.contents = UIColor.white
+                  ring.materials = [m]
+                  let p = bobber.simdPosition
+                  let node = add(ring, p.x, 0.02, p.z)
+                  node.runAction(.sequence([.group([.scale(to: 4, duration: 1), .fadeOut(duration: 1)]), .removeFromParentNode()]))
+              }
+          
+              func showFish(color: UIColor, size: Float) {
+                  fishMaterial.lightingModel = .blinn
+                  fishMaterial.diffuse.contents = color
+                  fishMaterial.specular.contents = UIColor.white
+                  fish.removeAllActions()
+                  fish.isHidden = false
+                  fish.position = bobber.position
+                  fish.scale = SCNVector3(size, size, size)
+                  fish.runAction(.move(to: SCNVector3(0, 2.3, 2.8), duration: 0.7))
+                  fish.runAction(.repeatForever(.rotateBy(x: 0, y: .pi * 2, z: 0, duration: 4)))
+              }
+          
+              func hideFish() {
+                  fish.removeAllActions()
+                  fish.isHidden = true
+              }
+          
+              func update(time: Float, bobber state: Bobber, bend: Float, swing: Float) {
+                  rod.eulerAngles = SCNVector3(0.53 + swing, 0.09, 0)
+                  for joint in joints { joint.eulerAngles.x = -bend }
+                  let top = tip.simdWorldPosition
+                  var p: SIMD3<Float>
+                  var sag: Float = 0
+          
+                  switch state {
+                  case .hanging:
+                      p = top + SIMD3(sin(time * 2) * 0.04, -0.7, 0)
+                  case .flying(let t):
+                      p = castFrom + (target - castFrom) * t
+                      p.y += sin(t * .pi) * 2
+                      sag = 0.15
+                  case .floating(let dip):
+                      p = target + SIMD3(0, 0.06 + sin(time * 2.5) * 0.015 - dip, 0)
+                      sag = dip > 0.1 ? 0 : 0.35
+                  case .fighting(let progress, let rush):
+                      p = target + (SIMD3(0.2, 0, 0.6) - target) * min(progress, 1)
+                      p.x += sin(time * (rush ? 8 : 2.5)) * (rush ? 0.6 : 0.2)
+                      p.y = -0.03
+                  }
+                  bobber.simdPosition = p
+          
+                  func point(_ t: Float) -> SIMD3<Float> {
+                      var q = top + (p - top) * t
+                      q.y = max(0.01, q.y - sag * 4 * t * (1 - t))
+                      return q
+                  }
+                  for (i, segment) in line.enumerated() {
+                      let a = point(Float(i) / 8), b = point(Float(i + 1) / 8)
+                      let d = b - a
+                      let length = max(simd_length(d), 0.001)
+                      segment.simdPosition = (a + b) / 2
+                      segment.simdScale = SIMD3(1, length, 1)
+                      segment.simdOrientation = simd_quatf(from: SIMD3(0, 1, 0), to: d / length)
+                  }
+              }
+          }
+          END_OF_FILE
+      - name: Build
+        run: |
+          set -o pipefail
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project Fishing.xcodeproj -scheme Fishing -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build.log
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Fishing.app Payload/
+          zip -r Fishing.ipa Payload
+      - name: Show errors
+        if: failure()
+        run: grep "error:" build.log || true
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Fishing-IPA
+          path: Fishing.ipa
