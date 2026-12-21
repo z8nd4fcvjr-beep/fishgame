@@ -61,7 +61,7 @@ jobs:
           private let amber = Color(red: 1, green: 0.72, blue: 0.25)
           
           enum Panel: String, Identifiable {
-              case shop, book
+              case shop, book, map
               var id: String { rawValue }
           }
           
@@ -81,6 +81,7 @@ jobs:
                                   .padding(.horizontal, 14).padding(.vertical, 8)
                                   .background(deep.opacity(0.85), in: Capsule())
                               Spacer()
+                              menuButton("map.fill", .map)
                               menuButton("cart.fill", .shop)
                               menuButton("book.fill", .book)
                           }
@@ -94,6 +95,7 @@ jobs:
                               bar("Натяжение лески", game.tension, game.tension > 0.7 ? .red : .green)
                               bar("Рыба у берега", game.progress, .cyan)
                           }
+                          if game.phase == .idle { spotBar }
                           actionButton
                       }
                       .padding()
@@ -110,6 +112,18 @@ jobs:
                       switch item {
                       case .shop: ShopView(game: game)
                       case .book: BookView(game: game)
+                      case .map: MapView(game: game)
+                      }
+                  }
+              }
+          
+              private var spotBar: some View {
+                  HStack(spacing: 6) {
+                      ForEach(Array(["Юг", "Восток", "Север", "Запад"].enumerated()), id: \.offset) { index, name in
+                          Button { game.move(to: index) } label: {
+                              Text(name).font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 40)
+                                  .background(index == game.spot ? Color.teal : deep.opacity(0.8), in: Capsule())
+                          }
                       }
                   }
               }
@@ -158,6 +172,7 @@ jobs:
               private func resultCard(_ item: Catch) -> some View {
                   VStack(spacing: 6) {
                       Text(item.fish.name).font(.title.bold())
+                          .onLongPressGesture(minimumDuration: 3, maximumDistance: 60) { game.echo() }
                       Text(item.fish.rarity.title).foregroundStyle(Color(uiColor: item.fish.rarity.color)).bold()
                       Text("\(String(format: "%.2f", item.kg)) кг, +\(item.price) ₽")
                       Button("Продолжить") { game.dismiss() }
@@ -208,7 +223,8 @@ jobs:
                               Image(systemName: "fish.fill").foregroundStyle(Color(uiColor: fish.rarity.color))
                               VStack(alignment: .leading) {
                                   Text(count > 0 ? fish.name : "???").bold()
-                                  Text(fish.rarity.title).font(.caption).foregroundStyle(.secondary)
+                                  Text("\(fish.rarity.title) · \(Fish.homes[fish.name].map { Place.all[$0].name } ?? "везде")")
+                                      .font(.caption).foregroundStyle(.secondary)
                               }
                               Spacer()
                               if count > 0 {
@@ -220,6 +236,31 @@ jobs:
                       .navigationTitle("Открыто \(game.save.caught.count) из \(Fish.all.count)")
                       .navigationBarTitleDisplayMode(.inline)
                   }
+              }
+          }
+          
+          struct MapView: View {
+              let game: Game
+              @Environment(\.dismiss) private var dismiss
+          
+              var body: some View {
+                  NavigationStack {
+                      List(Array(Place.all.enumerated()), id: \.offset) { index, place in
+                          HStack {
+                              Text(place.name).bold()
+                              Spacer()
+                              Button(game.isOpen(index) ? (game.location == index ? "Ты здесь" : "Поехать") : "\(place.cost) ₽") {
+                                  game.travel(index)
+                                  dismiss()
+                              }
+                              .buttonStyle(.borderedProminent)
+                              .disabled(game.location == index || (!game.isOpen(index) && game.save.money < place.cost))
+                          }
+                      }
+                      .navigationTitle("Локации")
+                      .navigationBarTitleDisplayMode(.inline)
+                  }
+                  .presentationDetents([.medium])
               }
           }
           END_OF_FILE
@@ -258,12 +299,38 @@ jobs:
                   .init(name: "Карп", rarity: .rare, price: 100, kg: 4.0, power: 0.70),
                   .init(name: "Форель", rarity: .epic, price: 180, kg: 2.0, power: 0.75),
                   .init(name: "Сом", rarity: .epic, price: 260, kg: 15, power: 0.90),
-                  .init(name: "Золотой осётр", rarity: .legendary, price: 800, kg: 20, power: 1.0)
+                  .init(name: "Золотой осётр", rarity: .legendary, price: 800, kg: 20, power: 1.0),
+                  .init(name: "Пескарь", rarity: .common, price: 8, kg: 0.1, power: 0.15),
+                  .init(name: "Верхоплавка", rarity: .common, price: 6, kg: 0.05, power: 0.1),
+                  .init(name: "Ротан", rarity: .common, price: 9, kg: 0.2, power: 0.25),
+                  .init(name: "Язь", rarity: .uncommon, price: 42, kg: 1.1, power: 0.45),
+                  .init(name: "Жерех", rarity: .uncommon, price: 55, kg: 2.0, power: 0.55),
+                  .init(name: "Налим", rarity: .rare, price: 90, kg: 2.0, power: 0.6),
+                  .init(name: "Хариус", rarity: .rare, price: 110, kg: 0.8, power: 0.65),
+                  .init(name: "Угорь", rarity: .epic, price: 220, kg: 1.8, power: 0.8),
+                  .init(name: "Таймень", rarity: .epic, price: 320, kg: 12, power: 0.9),
+                  .init(name: "Белуга", rarity: .legendary, price: 1200, kg: 60, power: 1.0)
+              ]
+              // Рыбы, которые водятся только на одной локации
+              static let homes = ["Ротан": 0, "Хариус": 1, "Форель": 1, "Таймень": 1, "Белуга": 1, "Жерех": 2, "Угорь": 2]
+          }
+          
+          struct Place {
+              let name: String
+              let cost, sky, horizon, water, ground, pines: Int
+              let current: Float
+          
+              static let all = [
+                  Place(name: "Лесное озеро", cost: 0, sky: 0x4F93D2, horizon: 0xC5DDE8, water: 0x1F5F66, ground: 0x55792F, pines: 5, current: 0.2),
+                  Place(name: "Горное озеро", cost: 500, sky: 0x2F6FB8, horizon: 0xD5E6F2, water: 0x1C6F8E, ground: 0x667A45, pines: 9, current: 0.35),
+                  Place(name: "Закатная заводь", cost: 1500, sky: 0x4A5A8C, horizon: 0xF2B27A, water: 0x35586A, ground: 0x6B6A2C, pines: 2, current: 0.12)
               ]
           }
           
           struct SaveData: Codable {
               var money = 0, rod = 1, reel = 1, bait = 1
+              var location: Int?
+              var unlocked: [Int]?
               var caught: [String: Int] = [:]
               var best: [String: Double] = [:]
           
@@ -312,7 +379,41 @@ jobs:
               var rushing = false
               var save = SaveData.load()
               var lastCatch: Catch?
+              var spot = 0
               let lake = LakeScene()
+              private var echoed = false
+              var location: Int { save.location ?? 0 }
+          
+              init() { lake.load(save.location ?? 0) }
+          
+              func move(to index: Int) {
+                  guard phase == .idle, index != spot else { return }
+                  spot = index
+                  lake.move(to: index)
+              }
+          
+              func isOpen(_ index: Int) -> Bool { index == 0 || (save.unlocked ?? []).contains(index) }
+          
+              func travel(_ index: Int) {
+                  if !isOpen(index) {
+                      guard save.money >= Place.all[index].cost else { return }
+                      save.money -= Place.all[index].cost
+                      save.unlocked = (save.unlocked ?? []) + [index]
+                  }
+                  save.location = index
+                  save.store()
+                  spot = 0
+                  lake.load(index)
+                  reset(Place.all[index].name)
+              }
+          
+              func echo() {
+                  guard phase == .result, spot == 3, !echoed else { return }
+                  echoed = true
+                  save.money = min(save.money * 2, 999_999_999)
+                  save.store()
+                  UINotificationFeedbackGenerator().notificationOccurred(.success)
+              }
           
               private var time = 0.0
               private var timer = 0.0
@@ -455,7 +556,7 @@ jobs:
                       if pick < w { rarity = r; break }
                       pick -= w
                   }
-                  return Fish.all.filter { $0.rarity == rarity }.randomElement()!
+                  return Fish.all.filter { $0.rarity == rarity && (Fish.homes[$0.name] ?? location) == location }.randomElement()!
               }
           
               private func land() {
@@ -466,6 +567,7 @@ jobs:
                   save.caught[fish.name, default: 0] += 1
                   save.best[fish.name] = max(save.best[fish.name] ?? 0, kg)
                   save.store()
+                  echoed = false
                   lastCatch = Catch(fish: fish, kg: kg, price: value)
                   phase = .result; holding = false
                   message = "Поймал!"
@@ -491,219 +593,358 @@ jobs:
           
               let scene = SCNScene()
               let camera = SCNNode()
+              private let rig = SCNNode(), stand = SCNNode()
               private let rod = SCNNode(), tip = SCNNode(), bobber = SCNNode(), fish = SCNNode()
-              private var joints: [SCNNode] = []
-              private var line: [SCNNode] = []
-              private var fishMaterial = SCNMaterial()
-              private var target = SIMD3<Float>(0, 0, -5)
-              private var castFrom = SIMD3<Float>(0, 2, 2)
+              private var world = SCNNode()
+              private var joints: [SCNNode] = [], line: [SCNNode] = [], leaves: [SCNNode] = []
+              private var waters: [SCNMaterial] = []
+              private let fishMaterial = SCNMaterial()
+              private var target = SIMD3<Float>(0, 0, 0), castFrom = SIMD3<Float>(0, 2, 10)
+              private var current: Float = 0.2, last: Float = 0
           
               init() {
-                  environment()
-                  vegetation()
-                  tackle()
-                  buildFish()
-              }
-          
-              private func material(_ color: UIColor) -> SCNMaterial {
-                  let m = SCNMaterial()
-                  m.lightingModel = .lambert
-                  m.diffuse.contents = color
-                  return m
-              }
-          
-              private func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> UIColor {
-                  UIColor(red: r, green: g, blue: b, alpha: 1)
-              }
-          
-              @discardableResult
-              private func add(_ geometry: SCNGeometry, _ x: Float, _ y: Float, _ z: Float, to parent: SCNNode? = nil) -> SCNNode {
-                  let node = SCNNode(geometry: geometry)
-                  node.position = SCNVector3(x, y, z)
-                  (parent ?? scene.rootNode).addChildNode(node)
-                  return node
-              }
-          
-              private func environment() {
-                  let sky = rgb(0.66, 0.83, 0.93)
-                  scene.background.contents = sky
-                  scene.fogColor = sky
-                  scene.fogStartDistance = 22
-                  scene.fogEndDistance = 55
-          
+                  scene.rootNode.addChildNode(rig)
+                  stand.position = SCNVector3(0, 0, 8)
+                  rig.addChildNode(stand)
                   camera.camera = SCNCamera()
                   camera.camera?.fieldOfView = 70
-                  camera.camera?.zFar = 80
+                  camera.camera?.zFar = 120
                   camera.position = SCNVector3(0, 3.5, 6)
-                  camera.look(at: SCNVector3(0, 0, -6))
-                  scene.rootNode.addChildNode(camera)
+                  camera.eulerAngles.x = -0.284
+                  stand.addChildNode(camera)
           
                   let ambient = SCNNode()
                   ambient.light = SCNLight()
                   ambient.light?.type = .ambient
-                  ambient.light?.intensity = 500
+                  ambient.light?.intensity = 450
                   scene.rootNode.addChildNode(ambient)
                   let sun = SCNNode()
                   sun.light = SCNLight()
                   sun.light?.type = .directional
-                  sun.light?.intensity = 750
-                  sun.light?.color = rgb(1, 0.93, 0.8)
-                  sun.eulerAngles = SCNVector3(-0.9, 0.5, 0)
+                  sun.light?.intensity = 800
+                  sun.light?.castsShadow = true
+                  sun.light?.shadowMapSize = CGSize(width: 1024, height: 1024)
+                  sun.light?.shadowColor = UIColor(white: 0, alpha: 0.4)
+                  sun.light?.shadowRadius = 3
+                  sun.light?.maximumShadowDistance = 40
+                  sun.eulerAngles = SCNVector3(-0.9, 0.6, 0)
                   scene.rootNode.addChildNode(sun)
+                  tackle()
+                  buildFish()
+              }
           
-                  let ground = SCNBox(width: 100, height: 0.1, length: 100, chamferRadius: 0)
-                  ground.materials = [material(rgb(0.34, 0.55, 0.24))]
-                  add(ground, 0, -0.16, -10)
+              private func rgb(_ hex: Int, _ alpha: CGFloat = 1) -> UIColor {
+                  UIColor(red: CGFloat((hex >> 16) & 255) / 255, green: CGFloat((hex >> 8) & 255) / 255,
+                          blue: CGFloat(hex & 255) / 255, alpha: alpha)
+              }
           
-                  let sand = SCNCylinder(radius: 10.5, height: 0.1)
-                  sand.radialSegmentCount = 72
-                  sand.materials = [material(rgb(0.82, 0.72, 0.49))]
-                  add(sand, 0, -0.07, -8)
+              private func material(_ contents: Any) -> SCNMaterial {
+                  let m = SCNMaterial()
+                  m.lightingModel = .lambert
+                  m.diffuse.contents = contents
+                  m.diffuse.wrapS = .repeat
+                  m.diffuse.wrapT = .repeat
+                  return m
+              }
           
-                  let water = SCNCylinder(radius: 10, height: 0.1)
-                  water.radialSegmentCount = 72
-                  let wm = SCNMaterial()
-                  wm.lightingModel = .blinn
-                  wm.diffuse.contents = rgb(0.12, 0.42, 0.52)
-                  wm.specular.contents = UIColor(white: 0.7, alpha: 1)
-                  wm.shininess = 0.6
-                  wm.shaderModifiers = [.surface: """
-                  float2 p = _surface.position.xz * 4.0;
-                  _surface.normal = normalize(_surface.normal + float3(sin(p.x + p.y + u_time * 1.6), 0.0, cos(p.y * 1.7 - u_time)) * 0.045);
-                  """]
-                  water.materials = [wm]
-                  add(water, 0, -0.05, -8)
-          
-                  let hill = SCNSphere(radius: 8)
-                  hill.segmentCount = 20
-                  hill.materials = [material(rgb(0.25, 0.45, 0.27))]
-                  for x: Float in [-18, -5, 9, 21] {
-                      add(hill, x, -5, -34).scale = SCNVector3(1.3, 1, 1)
+              private func texture(_ base: UIColor, _ marks: [UIColor], _ count: Int, _ w: CGFloat, _ h: CGFloat) -> UIImage {
+                  let format = UIGraphicsImageRendererFormat()
+                  format.scale = 1
+                  return UIGraphicsImageRenderer(size: CGSize(width: 256, height: 256), format: format).image { c in
+                      base.setFill()
+                      c.fill(CGRect(x: 0, y: 0, width: 256, height: 256))
+                      for i in 0..<count {
+                          marks[i % marks.count].setFill()
+                          let x = CGFloat.random(in: 0..<256), y = CGFloat.random(in: 0..<256)
+                          for dx: CGFloat in [0, -256] {
+                              for dy: CGFloat in [0, -256] {
+                                  c.cgContext.fillEllipse(in: CGRect(x: x + dx, y: y + dy, width: w, height: h))
+                              }
+                          }
+                      }
                   }
               }
           
-              private func vegetation() {
-                  let forest = SCNNode()
-                  let trunk = SCNCylinder(radius: 0.14, height: 1)
-                  trunk.radialSegmentCount = 6
-                  trunk.materials = [material(rgb(0.38, 0.25, 0.15))]
-                  let crowns = [rgb(0.11, 0.38, 0.22), rgb(0.23, 0.48, 0.2)].map { color -> SCNCone in
-                      let cone = SCNCone(topRadius: 0, bottomRadius: 0.9, height: 1.8)
-                      cone.radialSegmentCount = 8
-                      cone.materials = [material(color)]
-                      return cone
+              private func sky(_ top: UIColor, _ bottom: UIColor) -> UIImage {
+                  UIGraphicsImageRenderer(size: CGSize(width: 390, height: 844)).image { c in
+                      let gradient = CGGradient(colorsSpace: nil, colors: [top.cgColor, bottom.cgColor] as CFArray, locations: nil)!
+                      c.cgContext.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: 320),
+                                                     options: [.drawsAfterEndLocation])
+                      UIColor(white: 1, alpha: 0.35).setFill()
+                      for _ in 0..<7 {
+                          let x = CGFloat.random(in: -40...340), y = CGFloat.random(in: 60...200)
+                          for i in 0..<6 {
+                              c.cgContext.fillEllipse(in: CGRect(x: x + CGFloat(i) * 14, y: y + .random(in: -6...6), width: 44, height: 18))
+                          }
+                      }
                   }
-                  for i in 0..<90 {
-                      let a = Float.random(in: 0..<(2 * .pi)), r = Float.random(in: 11.5...17)
-                      let x = r * cos(a), z = -8 + r * sin(a)
-                      if z > -1 && abs(x) < 8 { continue }
+              }
+          
+              @discardableResult
+              private func add(_ geometry: SCNGeometry, _ x: Float, _ y: Float, _ z: Float, to parent: SCNNode) -> SCNNode {
+                  let node = SCNNode(geometry: geometry)
+                  node.position = SCNVector3(x, y, z)
+                  parent.addChildNode(node)
+                  return node
+              }
+          
+              private func shore(_ a: Float) -> Float { 10 + 0.5 * sin(3 * a) + 0.35 * sin(5 * a + 1) }
+          
+              private func disc(_ extra: Float, _ y: Float, _ m: SCNMaterial, _ tiling: Float) {
+                  let n = 96
+                  var points = [SCNVector3(0, y, 0)]
+                  for i in 0..<n {
+                      let a = Float(i) / Float(n) * 2 * .pi, r = shore(a) + extra
+                      points.append(SCNVector3(r * cos(a), y, r * sin(a)))
+                  }
+                  let uv = points.map { CGPoint(x: CGFloat($0.x * tiling), y: CGFloat($0.z * tiling)) }
+                  var indices: [Int32] = []
+                  for i in 0..<n { indices += [0, Int32((i + 1) % n + 1), Int32(i + 1)] }
+                  let geometry = SCNGeometry(sources: [
+                      SCNGeometrySource(vertices: points),
+                      SCNGeometrySource(normals: points.map { _ in SCNVector3(0, 1, 0) }),
+                      SCNGeometrySource(textureCoordinates: uv)
+                  ], elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)])
+                  geometry.materials = [m]
+                  world.addChildNode(SCNNode(geometry: geometry))
+              }
+          
+              func load(_ index: Int) {
+                  let place = Place.all[index]
+                  world.removeFromParentNode()
+                  world = SCNNode()
+                  scene.rootNode.addChildNode(world)
+                  current = place.current
+                  scene.background.contents = sky(rgb(place.sky), rgb(place.horizon))
+                  scene.fogColor = rgb(place.horizon)
+                  scene.fogStartDistance = 26
+                  scene.fogEndDistance = 80
+          
+                  disc(55, -0.1, material(texture(rgb(place.ground), [rgb(0x2F5A22, 0.4), rgb(0x8DAA45, 0.35)], 900, 5, 9)), 0.12)
+                  disc(0.8, -0.04, material(texture(rgb(0xBBA272), [rgb(0x8D7550, 0.6), rgb(0xD9C594, 0.6)], 1200, 3, 3)), 0.25)
+                  let water = material(texture(rgb(place.water), [rgb(0xFFFFFF, 0.07), rgb(0x001A22, 0.12)], 260, 34, 5))
+                  water.lightingModel = .blinn
+                  water.specular.contents = UIColor(white: 0.5, alpha: 1)
+                  let glint = material(texture(.clear, [rgb(0xFFFFFF, 0.22)], 70, 16, 2))
+                  glint.lightingModel = .constant
+                  glint.writesToDepthBuffer = false
+                  waters = [water, glint]
+                  disc(0, 0, water, 0.14)
+                  disc(-0.1, 0.008, glint, 0.22)
+          
+                  let decor = SCNNode()
+                  piers(decor)
+                  forest(decor, pines: place.pines)
+                  plants(decor)
+                  horizon(decor, mountains: index == 1)
+                  world.addChildNode(decor.flattenedClone())
+          
+                  let leaf = SCNCylinder(radius: 0.09, height: 0.008)
+                  leaf.materials = [material(rgb(index == 2 ? 0xC7782B : 0x8FA83A))]
+                  leaves = (0..<14).map { _ in add(leaf, .random(in: -7...7), 0.015, .random(in: -6...6), to: world) }
+                  move(to: 0, animated: false)
+              }
+          
+              func move(to spot: Int, animated: Bool = true) {
+                  let angle = CGFloat(spot) * .pi / 2
+                  rig.removeAllActions()
+                  if animated {
+                      let action = SCNAction.rotateTo(x: 0, y: angle, z: 0, duration: 1.4, usesShortestUnitArc: true)
+                      action.timingMode = .easeInEaseOut
+                      rig.runAction(action)
+                  } else {
+                      rig.eulerAngles = SCNVector3(0, Float(angle), 0)
+                  }
+              }
+          
+              private func piers(_ decor: SCNNode) {
+                  let wood = material(texture(rgb(0x7A5533), [rgb(0x50351F, 0.7), rgb(0x9C754B, 0.6)], 300, 40, 2))
+                  let plank = SCNBox(width: 1.8, height: 0.08, length: 0.34, chamferRadius: 0.01)
+                  plank.materials = [wood]
+                  let post = SCNCylinder(radius: 0.08, height: 0.6)
+                  post.materials = [wood]
+                  for spot in 0..<4 {
+                      let pier = SCNNode()
+                      pier.eulerAngles.y = Float(spot) * .pi / 2
+                      for i in 0..<9 { add(plank, 0, 0.14, 8.6 + Float(i) * 0.38, to: pier) }
+                      for z: Float in [8.6, 10.2] {
+                          add(post, -0.85, 0.05, z, to: pier)
+                          add(post, 0.85, 0.05, z, to: pier)
+                      }
+                      decor.addChildNode(pier)
+                  }
+              }
+          
+              // Деревья не ставятся перед точками ловли, чтобы не закрывать обзор
+              private func nearSpot(_ x: Float, _ z: Float) -> Bool {
+                  abs(atan2(x, z).remainder(dividingBy: .pi / 2)) < 0.45
+              }
+          
+              private func forest(_ decor: SCNNode, pines: Int) {
+                  let bark = material(texture(rgb(0x5B4029), [rgb(0x3A2718, 0.8)], 250, 4, 30))
+                  let birchBark = material(texture(rgb(0xE4E0D4), [rgb(0x333029, 0.9)], 60, 24, 4))
+                  let needles = material(texture(rgb(0x1F4D30), [rgb(0x0F2E1C, 0.8), rgb(0x3F7245, 0.6)], 800, 4, 12))
+                  let foliage = material(texture(rgb(0x4F7D2C), [rgb(0x2E5A1C, 0.8), rgb(0x8AAE45, 0.7)], 900, 8, 8))
+                  let trunk = SCNCylinder(radius: 0.14, height: 1.4)
+                  trunk.materials = [bark]
+                  let birch = SCNCylinder(radius: 0.1, height: 2.2)
+                  birch.materials = [birchBark]
+                  let cone = SCNCone(topRadius: 0, bottomRadius: 0.9, height: 1.4)
+                  cone.radialSegmentCount = 10
+                  cone.materials = [needles]
+                  let crown = SCNSphere(radius: 0.6)
+                  crown.segmentCount = 10
+                  crown.materials = [foliage]
+          
+                  for i in 0..<170 {
+                      let a = Float.random(in: 0..<(2 * .pi)), r = Float.random(in: (shore(a) + 1.8)...25)
+                      let x = r * cos(a), z = r * sin(a)
+                      if r < 17 && nearSpot(x, z) { continue }
                       let tree = SCNNode()
-                      tree.position = SCNVector3(x, 0, z)
-                      let s = Float.random(in: 0.8...1.4)
+                      tree.position = SCNVector3(x, -0.1, z)
+                      let s = Float.random(in: 0.8...1.35)
                       tree.scale = SCNVector3(s, s, s)
-                      add(trunk, 0, 0.5, 0, to: tree)
-                      add(crowns[i % 2], 0, 1.7, 0, to: tree)
-                      add(crowns[i % 2], 0, 2.5, 0, to: tree).scale = SCNVector3(0.7, 0.7, 0.7)
-                      forest.addChildNode(tree)
+                      if i % 10 < pines {
+                          add(trunk, 0, 0.7, 0, to: tree)
+                          for level in 0..<3 {
+                              let k = 1 - Float(level) * 0.22
+                              add(cone, 0, 1.6 + Float(level) * 0.65, 0, to: tree).scale = SCNVector3(k, k, k)
+                          }
+                      } else {
+                          add(birch, 0, 1.1, 0, to: tree)
+                          add(crown, 0, 2.5, 0, to: tree).scale = SCNVector3(1, 1.3, 1)
+                          add(crown, 0.4, 2.1, 0.1, to: tree).scale = SCNVector3(0.8, 0.8, 0.8)
+                          add(crown, -0.35, 2.3, -0.2, to: tree).scale = SCNVector3(0.75, 0.75, 0.75)
+                      }
+                      decor.addChildNode(tree)
                   }
+              }
           
-                  let blade = SCNPyramid(width: 0.07, height: 0.3, length: 0.03)
-                  blade.materials = [material(rgb(0.42, 0.66, 0.22))]
-                  for _ in 0..<550 {
-                      let a = Float.random(in: 0..<(2 * .pi)), r = Float.random(in: 10.4...13)
-                      add(blade, r * cos(a), -0.11, -8 + r * sin(a), to: forest).eulerAngles.z = .random(in: -0.3...0.3)
-                  }
-          
-                  let reed = SCNCylinder(radius: 0.02, height: 0.9)
-                  reed.radialSegmentCount = 5
-                  reed.materials = [material(rgb(0.5, 0.55, 0.2))]
-                  for _ in 0..<120 {
-                      let a = Float.random(in: 2.8...6.6), r = Float.random(in: 9.3...10)
-                      add(reed, r * cos(a), 0.35, -8 + r * sin(a), to: forest).eulerAngles.z = .random(in: -0.15...0.15)
-                  }
-          
+              private func plants(_ decor: SCNNode) {
+                  let blade = SCNPyramid(width: 0.06, height: 0.3, length: 0.02)
+                  blade.materials = [material(rgb(0x6E9A34))]
+                  let reed = SCNCylinder(radius: 0.016, height: 0.9)
+                  reed.radialSegmentCount = 4
+                  reed.materials = [material(rgb(0x7E8A3A))]
+                  let head = SCNCapsule(capRadius: 0.035, height: 0.2)
+                  head.materials = [material(rgb(0x5A3A20))]
+                  let pad = SCNCylinder(radius: 0.28, height: 0.012)
+                  pad.materials = [material(rgb(0x3F7A33))]
                   let rock = SCNSphere(radius: 0.3)
-                  rock.segmentCount = 8
-                  rock.materials = [material(.gray)]
-                  for p in [SIMD2<Float>(-2.2, 2.3), SIMD2(2.6, 2.1), SIMD2(-6, -1), SIMD2(7, -2)] {
-                      add(rock, p.x, 0, p.y, to: forest).scale = SCNVector3(1.3, 0.6, 1)
+                  rock.segmentCount = 7
+                  rock.materials = [material(texture(rgb(0x77766F), [rgb(0x4F4E49, 0.7), rgb(0xA19F94, 0.6)], 400, 9, 7))]
+          
+                  for _ in 0..<320 {
+                      let a = Float.random(in: 0..<(2 * .pi)), r = shore(a) + .random(in: 0.7...4)
+                      for j in 0..<3 {
+                          let leaf = add(blade, r * cos(a) + Float(j) * 0.06, -0.1, r * sin(a), to: decor)
+                          leaf.eulerAngles.z = Float(j - 1) * 0.35
+                      }
                   }
-                  scene.rootNode.addChildNode(forest.flattenedClone())
+                  for _ in 0..<260 {
+                      let a = Float.random(in: 0..<(2 * .pi)), r = shore(a) - .random(in: 0...0.7)
+                      let x = r * cos(a), z = r * sin(a)
+                      if nearSpot(x, z) { continue }
+                      add(reed, x, 0.35, z, to: decor)
+                      if Bool.random() { add(head, x, 0.82, z, to: decor) }
+                  }
+                  for _ in 0..<50 {
+                      let a = Float.random(in: 0..<(2 * .pi)), r = shore(a) - .random(in: 1...2)
+                      let x = r * cos(a), z = r * sin(a)
+                      if !nearSpot(x, z) { add(pad, x, 0.02, z, to: decor) }
+                  }
+                  for _ in 0..<45 {
+                      let a = Float.random(in: 0..<(2 * .pi)), r = shore(a) + .random(in: 0...0.8)
+                      let node = add(rock, r * cos(a), -0.03, r * sin(a), to: decor)
+                      node.scale = SCNVector3(Float.random(in: 0.5...1.4), Float.random(in: 0.3...0.8), 1)
+                  }
+              }
+          
+              private func horizon(_ decor: SCNNode, mountains: Bool) {
+                  let body = SCNCone(topRadius: 0, bottomRadius: 9, height: mountains ? 10 : 4)
+                  body.materials = [material(rgb(mountains ? 0x66717C : 0x3F6B3D))]
+                  let snow = SCNCone(topRadius: 0, bottomRadius: 2.75, height: 3)
+                  snow.materials = [material(rgb(0xF2F5F8))]
+                  for i in 0..<14 {
+                      let a = Float(i) / 14 * 2 * .pi
+                      let x = 42 * cos(a), z = 42 * sin(a)
+                      add(body, x, mountains ? 4 : 1, z, to: decor)
+                      if mountains { add(snow, x, 7.52, z, to: decor) }
+                  }
               }
           
               private func tackle() {
                   rod.position = SCNVector3(0.5, 1.7, 4)
-                  scene.rootNode.addChildNode(rod)
+                  stand.addChildNode(rod)
                   let length: Float = 0.87
                   var parent = rod
-                  for radius: CGFloat in [0.035, 0.024, 0.014] {
+                  for radius: CGFloat in [0.028, 0.018, 0.009] {
                       let joint = SCNNode()
                       joint.position = SCNVector3(0, 0, parent === rod ? 0 : -length)
                       parent.addChildNode(joint)
                       let part = SCNCylinder(radius: radius, height: CGFloat(length))
-                      part.materials = [material(rgb(0.25, 0.12, 0.08))]
+                      part.materials = [material(rgb(0x1B2A44))]
                       add(part, 0, 0, -length / 2, to: joint).eulerAngles.x = -.pi / 2
+                      let ring = SCNTorus(ringRadius: radius + 0.018, pipeRadius: 0.005)
+                      ring.materials = [material(rgb(0xD8D8D8))]
+                      add(ring, 0, -Float(radius) - 0.018, -length + 0.03, to: joint).eulerAngles.x = -.pi / 2
                       joints.append(joint)
                       parent = joint
                   }
                   tip.position = SCNVector3(0, 0, -length)
                   parent.addChildNode(tip)
-          
-                  let grip = SCNCylinder(radius: 0.055, height: 0.5)
-                  grip.materials = [material(rgb(0.72, 0.52, 0.3))]
+                  let grip = SCNCylinder(radius: 0.05, height: 0.5)
+                  grip.materials = [material(rgb(0xC29A68))]
                   add(grip, 0, 0, 0, to: rod).eulerAngles.x = -.pi / 2
                   let reel = SCNTorus(ringRadius: 0.08, pipeRadius: 0.03)
-                  reel.materials = [material(.darkGray)]
+                  reel.materials = [material(rgb(0x555B63))]
                   add(reel, 0, -0.11, -0.25, to: rod).eulerAngles.z = .pi / 2
           
-                  let red = SCNSphere(radius: 0.09)
-                  red.materials = [material(.systemRed)]
+                  let red = SCNSphere(radius: 0.085)
+                  red.materials = [material(UIColor.systemRed)]
                   add(red, 0, 0, 0, to: bobber)
-                  let white = SCNSphere(radius: 0.075)
-                  white.materials = [material(.white)]
+                  let white = SCNSphere(radius: 0.072)
+                  white.materials = [material(UIColor.white)]
                   add(white, 0, -0.05, 0, to: bobber)
                   let antenna = SCNCylinder(radius: 0.012, height: 0.18)
-                  antenna.materials = [material(.systemYellow)]
+                  antenna.materials = [material(UIColor.systemYellow)]
                   add(antenna, 0, 0.14, 0, to: bobber)
                   scene.rootNode.addChildNode(bobber)
           
-                  let thread = SCNCylinder(radius: 0.005, height: 1)
+                  let thread = SCNCylinder(radius: 0.004, height: 1)
                   thread.radialSegmentCount = 4
-                  let white2 = SCNMaterial()
-                  white2.lightingModel = .constant
-                  white2.diffuse.contents = UIColor(white: 0.95, alpha: 1)
-                  thread.materials = [white2]
-                  line = (0..<8).map { _ in add(thread, 0, 0, 0) }
+                  thread.materials = [material(UIColor.white)]
+                  line = (0..<8).map { _ in add(thread, 0, 0, 0, to: scene.rootNode) }
               }
           
               private func buildFish() {
                   let body = SCNSphere(radius: 0.25)
                   body.materials = [fishMaterial]
-                  add(body, 0, 0, 0, to: fish).scale = SCNVector3(1.6, 0.85, 0.5)
-                  let tail = SCNPyramid(width: 0.35, height: 0.28, length: 0.05)
+                  add(body, 0, 0, 0, to: fish).scale = SCNVector3(1.6, 0.75, 0.45)
+                  let tail = SCNPyramid(width: 0.32, height: 0.26, length: 0.04)
                   tail.materials = [fishMaterial]
-                  add(tail, -0.62, 0, 0, to: fish).eulerAngles.z = -.pi / 2
-                  let eye = SCNSphere(radius: 0.035)
-                  eye.materials = [material(.black)]
-                  add(eye, 0.25, 0.05, 0.11, to: fish)
-                  add(eye, 0.25, 0.05, -0.11, to: fish)
+                  add(tail, -0.6, 0, 0, to: fish).eulerAngles.z = -.pi / 2
+                  let fin = SCNPyramid(width: 0.22, height: 0.14, length: 0.02)
+                  fin.materials = [fishMaterial]
+                  add(fin, -0.05, 0.15, 0, to: fish)
+                  let eye = SCNSphere(radius: 0.03)
+                  eye.materials = [material(UIColor.black)]
+                  add(eye, 0.26, 0.04, 0.1, to: fish)
+                  add(eye, 0.26, 0.04, -0.1, to: fish)
                   fish.isHidden = true
                   scene.rootNode.addChildNode(fish)
               }
           
-              func cast(to point: SIMD3<Float>) {
+              func cast(to local: SIMD3<Float>) {
                   castFrom = tip.simdWorldPosition
-                  target = point
+                  target = stand.simdConvertPosition(local, to: nil)
               }
           
               func ripple() {
-                  let ring = SCNTorus(ringRadius: 0.18, pipeRadius: 0.012)
-                  let m = SCNMaterial()
-                  m.lightingModel = .constant
-                  m.diffuse.contents = UIColor.white
-                  ring.materials = [m]
+                  let ring = SCNTorus(ringRadius: 0.18, pipeRadius: 0.01)
+                  ring.materials = [material(UIColor.white)]
                   let p = bobber.simdPosition
-                  let node = add(ring, p.x, 0.02, p.z)
+                  let node = add(ring, p.x, 0.02, p.z, to: scene.rootNode)
                   node.runAction(.sequence([.group([.scale(to: 4, duration: 1), .fadeOut(duration: 1)]), .removeFromParentNode()]))
               }
           
@@ -715,7 +956,8 @@ jobs:
                   fish.isHidden = false
                   fish.position = bobber.position
                   fish.scale = SCNVector3(size, size, size)
-                  fish.runAction(.move(to: SCNVector3(0, 2.3, 2.8), duration: 0.7))
+                  let spot = stand.simdConvertPosition(SIMD3(0, 2.3, 2.8), to: nil)
+                  fish.runAction(.move(to: SCNVector3(spot.x, spot.y, spot.z), duration: 0.7))
                   fish.runAction(.repeatForever(.rotateBy(x: 0, y: .pi * 2, z: 0, duration: 4)))
               }
           
@@ -725,6 +967,16 @@ jobs:
               }
           
               func update(time: Float, bobber state: Bobber, bend: Float, swing: Float) {
+                  let dt = min(max(time - last, 0), 0.05)
+                  last = time
+                  for (i, m) in waters.enumerated() {
+                      let shift = time * current * (i == 0 ? 0.14 : 0.3)
+                      m.diffuse.contentsTransform = SCNMatrix4MakeTranslation(-shift.truncatingRemainder(dividingBy: 1), sin(time * 0.4) * 0.02, 0)
+                  }
+                  for leaf in leaves {
+                      leaf.position.x += current * dt
+                      if leaf.position.x > 7 { leaf.position.x = -7 }
+                  }
                   rod.eulerAngles = SCNVector3(0.53 + swing, 0.09, 0)
                   for joint in joints { joint.eulerAngles.x = -bend }
                   let top = tip.simdWorldPosition
@@ -739,10 +991,13 @@ jobs:
                       p.y += sin(t * .pi) * 2
                       sag = 0.15
                   case .floating(let dip):
+                      let moved = target + SIMD3(current * dt, 0, 0)
+                      if simd_length(moved) < 8.8 { target = moved }
                       p = target + SIMD3(0, 0.06 + sin(time * 2.5) * 0.015 - dip, 0)
                       sag = dip > 0.1 ? 0 : 0.35
                   case .fighting(let progress, let rush):
-                      p = target + (SIMD3(0.2, 0, 0.6) - target) * min(progress, 1)
+                      let near = stand.simdConvertPosition(SIMD3(0.2, 0, 0), to: nil)
+                      p = target + (near - target) * min(progress, 1)
                       p.x += sin(time * (rush ? 8 : 2.5)) * (rush ? 0.6 : 0.2)
                       p.y = -0.03
                   }
